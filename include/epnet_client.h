@@ -4,6 +4,7 @@
 
 #include "epnet.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -64,7 +65,8 @@ void epnet_client_send(
     epnet_client_t* c, uint8_t pkt_type, const void* data, int len
 );
 
-void epnet_client_send_reliable(
+/* False if not connected, too large, or the queue is full. */
+bool epnet_client_send_reliable(
     epnet_client_t* c, const uint8_t* data, uint16_t len
 );
 

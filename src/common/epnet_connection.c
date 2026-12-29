@@ -17,6 +17,13 @@ void epnet_connection_reset(epnet_connection_t* conn)
 
 /* Ack-bitfield algorithm */
 
+bool epnet_connection_ack_due(const epnet_connection_t* conn)
+{
+    /* an ack covers the newest packet and the 32 before it; half that
+     * leaves room for reordering */
+    return conn->recv_since_send >= 16;
+}
+
 void epnet_connection_prepare_header(
     epnet_connection_t* conn, uint8_t type, double current_time,
     epnet_packet_header_t* hdr_out
@@ -36,6 +43,7 @@ void epnet_connection_prepare_header(
 
     conn->local_seq++;
     conn->last_send_time = current_time;
+    conn->recv_since_send = 0;
 }
 
 void epnet_connection_process_header(
@@ -44,6 +52,7 @@ void epnet_connection_process_header(
 )
 {
     conn->last_recv_time = current_time;
+    conn->recv_since_send++;
 
     /* Update remote sequence and recv_bits */
     if (epnet_seq_greater(hdr->sequence, conn->remote_seq)) {
@@ -121,29 +130,28 @@ bool epnet_connection_is_timed_out(
 
 /* Reliable message queue */
 
-void epnet_reliable_push(
+bool epnet_reliable_push(
     epnet_reliable_queue_t* q, const uint8_t* data, uint16_t len
 )
 {
     if (len > EPNET_RELIABLE_MAX_DATA) {
-        return; /* too large, drop silently */
+        return false;
     }
 
-    /* Find a free slot */
-    for (int i = 0; i < EPNET_RELIABLE_BUFFER_SIZE; i++) {
-        if (!q->entries[i].pending) {
-            epnet_reliable_entry_t* e = &q->entries[i];
-            e->msg_id = q->next_msg_id++;
-            e->sent_on_seq = 0;
-            e->last_send_time = 0.0;
-            e->data_len = len;
-            memcpy(e->data, data, len);
-            e->pending = true;
-            q->count++;
-            return;
-        }
+    /* the slot of the message EPNET_RELIABLE_BUFFER_SIZE ids back */
+    epnet_reliable_entry_t* e =
+        &q->entries[q->next_msg_id & (EPNET_RELIABLE_BUFFER_SIZE - 1)];
+    if (e->pending) {
+        return false;
     }
-    /* Queue full - drop. Caller should throttle. */
+    e->msg_id = q->next_msg_id++;
+    e->sent_on_seq = 0;
+    e->last_send_time = 0.0;
+    e->data_len = len;
+    memcpy(e->data, data, len);
+    e->pending = true;
+    q->count++;
+    return true;
 }
 
 void epnet_reliable_on_ack(epnet_reliable_queue_t* q, uint16_t acked_seq)
@@ -177,6 +185,12 @@ epnet_reliable_get_pending(epnet_reliable_queue_t* q, double current_time)
 
 /* Reliable receive dedup (sliding window) */
 
+_Static_assert(
+    EPNET_RELIABLE_BUFFER_SIZE <= 64 &&
+        (EPNET_RELIABLE_BUFFER_SIZE & (EPNET_RELIABLE_BUFFER_SIZE - 1)) == 0,
+    "the dedup window must cover every reliable message in flight"
+);
+
 bool epnet_connection_reliable_is_dup(epnet_connection_t* conn, uint16_t msg_id)
 {
     if (!conn->reliable_recv_started) {
@@ -194,10 +208,10 @@ bool epnet_connection_reliable_is_dup(epnet_connection_t* conn, uint16_t msg_id)
     if (epnet_seq_greater(msg_id, conn->reliable_recv_seq)) {
         /* Newer msg_id - advance window */
         uint16_t diff = msg_id - conn->reliable_recv_seq;
-        if (diff <= 32) {
+        if (diff <= 64) {
             conn->reliable_recv_bits =
-                (diff < 32 ? conn->reliable_recv_bits << diff : 0) |
-                (1u << (diff - 1));
+                (diff < 64 ? conn->reliable_recv_bits << diff : 0) |
+                (1ull << (diff - 1));
         } else {
             conn->reliable_recv_bits = 0;
         }
@@ -207,11 +221,11 @@ bool epnet_connection_reliable_is_dup(epnet_connection_t* conn, uint16_t msg_id)
 
     /* Older msg_id - check window */
     uint16_t diff = conn->reliable_recv_seq - msg_id;
-    if (diff <= 32) {
-        if (conn->reliable_recv_bits & (1u << (diff - 1))) {
+    if (diff <= 64) {
+        if (conn->reliable_recv_bits & (1ull << (diff - 1))) {
             return true; /* already received */
         }
-        conn->reliable_recv_bits |= (1u << (diff - 1));
+        conn->reliable_recv_bits |= (1ull << (diff - 1));
         return false; /* new, out-of-order delivery */
     }
 

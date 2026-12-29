@@ -4,6 +4,7 @@
 
 #include "epnet.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -60,8 +61,9 @@ void epnet_server_broadcast(
     epnet_server_t* s, uint8_t pkt_type, const void* data, int len
 );
 
-/* Enqueue a reliable message for a specific client. */
-void epnet_server_send_reliable(
+/* Enqueue a reliable message for a specific client. False if the client
+ * is not connected, the message is too large, or its queue is full. */
+bool epnet_server_send_reliable(
     epnet_server_t* s, uint8_t client_id, const uint8_t* data, uint16_t len
 );
 

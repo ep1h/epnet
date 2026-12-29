@@ -39,6 +39,25 @@ static void client_push_event(epnet_client_t* c, const epnet_event_t* ev)
     c->event_head = next;
 }
 
+/* Queue slots kept free while receiving, for the state events (timeout,
+ * disconnect) pushed outside the receive loop */
+#define EVENT_RESERVE 2
+
+_Static_assert(
+    EVENT_QUEUE_SIZE > EVENT_RESERVE + 1,
+    "EPNET_EVENT_QUEUE_SIZE leaves no room to receive"
+);
+
+/* Another datagram may be received: each pushes at most one event. An
+ * acked reliable message that did not fit would be lost; left in the
+ * socket instead, it waits or is resent. */
+static bool client_can_receive(const epnet_client_t* c)
+{
+    int queued =
+        (c->event_head - c->event_tail + EVENT_QUEUE_SIZE) % EVENT_QUEUE_SIZE;
+    return queued < EVENT_QUEUE_SIZE - 1 - EVENT_RESERVE;
+}
+
 /* Internal send helpers */
 
 static void client_send_raw(
@@ -274,7 +293,8 @@ void epnet_client_update(epnet_client_t* c, double dt)
     epnet_address_t from;
     int received;
 
-    while ((received = epnet_socket_recv(c->sock, &from, buf, sizeof(buf))) > 0
+    while (client_can_receive(c) &&
+           (received = epnet_socket_recv(c->sock, &from, buf, sizeof(buf))) > 0
     ) {
         /* Validate sender */
         if (!epnet_address_equal(from, c->server_addr)) {
@@ -284,6 +304,15 @@ void epnet_client_update(epnet_client_t* c, double dt)
         /* Parse header */
         epnet_packet_header_t hdr;
         if (!epnet_packet_header_read(buf, (size_t)received, &hdr)) {
+            continue;
+        }
+
+        /* Until connected, only the handshake: anything else would be
+         * acked by the next packet without being delivered */
+        if (c->conn.state != EPNET_CONN_CONNECTED &&
+            hdr.type != EPNET_PKT_CONNECT_ACK &&
+            hdr.type != EPNET_PKT_CONNECT_DENY &&
+            hdr.type != EPNET_PKT_DISCONNECT) {
             continue;
         }
 
@@ -322,6 +351,11 @@ void epnet_client_update(epnet_client_t* c, double dt)
                 client_push_event(c, &ev);
             }
             break;
+        }
+
+        if (c->conn.state == EPNET_CONN_CONNECTED &&
+            epnet_connection_ack_due(&c->conn)) {
+            client_send_raw(c, EPNET_PKT_HEARTBEAT, NULL, 0);
         }
     }
 
@@ -384,14 +418,14 @@ void epnet_client_send(
     client_send_raw(c, pkt_type, data, len);
 }
 
-void epnet_client_send_reliable(
+bool epnet_client_send_reliable(
     epnet_client_t* c, const uint8_t* data, uint16_t len
 )
 {
     if (c->conn.state != EPNET_CONN_CONNECTED) {
-        return;
+        return false;
     }
-    epnet_reliable_push(&c->conn.reliable, data, len);
+    return epnet_reliable_push(&c->conn.reliable, data, len);
 }
 
 int epnet_client_poll_events(epnet_client_t* c, epnet_event_t* event_out)

@@ -16,6 +16,9 @@ typedef enum {
 
 /* Must be power of 2 */
 #define EPNET_SENT_BUFFER_SIZE 256
+/* Reliable messages in flight: a ring indexed by msg_id, so the unacked
+ * ones always span at most this many ids, which the receiver's dedup
+ * window covers. A power of 2, at most 64. */
 #define EPNET_RELIABLE_BUFFER_SIZE 64
 #ifndef EPNET_RELIABLE_MAX_DATA
 #define EPNET_RELIABLE_MAX_DATA 256
@@ -51,9 +54,10 @@ typedef struct {
     uint64_t challenge_token;
 
     /* Sequence tracking */
-    uint16_t local_seq;  /* next outgoing sequence  */
-    uint16_t remote_seq; /* latest received remote   */
-    uint32_t recv_bits;  /* bitfield of received     */
+    uint16_t local_seq;       /* next outgoing sequence  */
+    uint16_t remote_seq;      /* latest received remote   */
+    uint32_t recv_bits;       /* bitfield of received     */
+    uint16_t recv_since_send; /* packets received since we last acked */
 
     /* Sent packet ring buffer for ack processing */
     epnet_sent_packet_info_t sent_buffer[EPNET_SENT_BUFFER_SIZE];
@@ -67,7 +71,7 @@ typedef struct {
     epnet_reliable_queue_t reliable;
 
     /* Reliable receive dedup (sliding window) */
-    uint32_t reliable_recv_bits; /* bitfield of prior 32 msg_ids       */
+    uint64_t reliable_recv_bits; /* bitfield of prior 64 msg_ids       */
     uint16_t reliable_recv_seq;  /* highest msg_id delivered           */
     bool reliable_recv_started;  /* false until first reliable msg recv */
 } epnet_connection_t;
@@ -96,13 +100,22 @@ void epnet_connection_process_header(
     double current_time
 );
 
+/*
+ * True when enough packets arrived since our last one that the next ack
+ * would no longer cover the earliest: send one now. A packet never acked
+ * is a reliable message resent forever, in the same order each time.
+ */
+bool epnet_connection_ack_due(const epnet_connection_t* conn);
+
 /* Timeout */
 bool epnet_connection_is_timed_out(
     const epnet_connection_t* conn, double current_time, double timeout_sec
 );
 
 /* Reliable message API */
-void epnet_reliable_push(
+/* False if too large, or if the oldest unacked message is still
+ * EPNET_RELIABLE_BUFFER_SIZE ids behind: the queue is full. */
+bool epnet_reliable_push(
     epnet_reliable_queue_t* q, const uint8_t* data, uint16_t len
 );
 

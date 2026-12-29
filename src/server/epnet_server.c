@@ -32,6 +32,25 @@ struct epnet_server {
 
 /* Event queue helpers */
 
+/* Queue slots kept free while receiving, for the leave events (timeouts,
+ * disconnects) pushed outside the receive loop */
+#define EVENT_RESERVE EPNET_MAX_CLIENTS
+
+_Static_assert(
+    EVENT_QUEUE_SIZE > EVENT_RESERVE + 1,
+    "EPNET_EVENT_QUEUE_SIZE leaves no room to receive"
+);
+
+/* Another datagram may be received: each pushes at most one event. An
+ * acked reliable message that did not fit would be lost; left in the
+ * socket instead, it waits or is resent. */
+static bool server_can_receive(const epnet_server_t* s)
+{
+    int queued =
+        (s->event_head - s->event_tail + EVENT_QUEUE_SIZE) % EVENT_QUEUE_SIZE;
+    return queued < EVENT_QUEUE_SIZE - 1 - EVENT_RESERVE;
+}
+
 static void server_push_event(epnet_server_t* s, const epnet_srv_event_t* ev)
 {
     int next = (s->event_head + 1) % EVENT_QUEUE_SIZE;
@@ -263,7 +282,8 @@ void epnet_server_update(epnet_server_t* s, double dt)
     epnet_address_t from;
     int received;
 
-    while ((received = epnet_socket_recv(s->sock, &from, buf, sizeof(buf))) > 0
+    while (server_can_receive(s) &&
+           (received = epnet_socket_recv(s->sock, &from, buf, sizeof(buf))) > 0
     ) {
         epnet_packet_header_t hdr;
         if (!epnet_packet_header_read(buf, (size_t)received, &hdr)) {
@@ -320,6 +340,11 @@ void epnet_server_update(epnet_server_t* s, double dt)
                 server_push_event(s, &ev);
             }
             break;
+        }
+
+        if (s->clients[slot].active &&
+            epnet_connection_ack_due(&s->clients[slot].conn)) {
+            server_send_to(s, slot, EPNET_PKT_HEARTBEAT, NULL, 0);
         }
     }
 
@@ -384,14 +409,14 @@ void epnet_server_broadcast(
     }
 }
 
-void epnet_server_send_reliable(
+bool epnet_server_send_reliable(
     epnet_server_t* s, uint8_t client_id, const uint8_t* data, uint16_t len
 )
 {
     if (client_id >= EPNET_MAX_CLIENTS || !s->clients[client_id].active) {
-        return;
+        return false;
     }
-    epnet_reliable_push(&s->clients[client_id].conn.reliable, data, len);
+    return epnet_reliable_push(&s->clients[client_id].conn.reliable, data, len);
 }
 
 void epnet_server_disconnect_client(epnet_server_t* s, uint8_t client_id)

@@ -134,7 +134,7 @@ Both client and server use opaque handles.
 - `epnet_client_connect_addr(c, addr)` - start handshake with a pre-resolved address
 - `epnet_client_update(c, dt)` - recv, timeouts, heartbeats, reliable resends
 - `epnet_client_send(c, type, data, len)` - unreliable packet
-- `epnet_client_send_reliable(c, data, len)` - queued, resent until acked
+- `epnet_client_send_reliable(c, data, len)` - queued, resent until acked; false if the queue is full (64 unacked)
 - `epnet_client_poll_events(c, &ev)` - 1 if event available, 0 if empty
 - `epnet_client_get_state(c)` - `DISCONNECTED` / `CONNECTING` / `CONNECTED`
 - `epnet_client_get_rtt(c)` - smoothed RTT in seconds
@@ -147,7 +147,7 @@ Both client and server use opaque handles.
 - `epnet_server_update(s, dt)` - recv, timeouts, heartbeats, reliable resends
 - `epnet_server_send(s, client_id, type, data, len)` - to one client
 - `epnet_server_broadcast(s, type, data, len)` - to all connected
-- `epnet_server_send_reliable(s, client_id, data, len)` - reliable to one client
+- `epnet_server_send_reliable(s, client_id, data, len)` - reliable to one client; false if its queue is full
 - `epnet_server_poll_events(s, &ev)` - 1 if event available, 0 if empty
 - `epnet_server_disconnect_client(s, id)` - force-kick
 - `epnet_server_destroy(s)`
